@@ -1,0 +1,15 @@
+# Managed by Ansible (rhel_apache role). Do not edit manually.
+
+# Global basics
+ServerName {{ rhel_apache_effective.server_name }}
+ServerAdmin {{ rhel_apache_effective.server_admin }}
+
+# Make sure we at least listen on requested ports
+{% for p in rhel_apache_effective.listen_ports | unique | sort %}
+Listen {{ p }}
+{% endfor %}
+
+# Optional extra directives (raw)
+{% for d in (rhel_apache_effective.extra_global_directives | default([])) %}
+{{ d }}
+{% endfor %}

@@ -1,0 +1,79 @@
+Host: {{ inventory_hostname }}
+Collected at: {{ ansible_date_time.iso8601 }}
+
+OS:
+  {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_architecture }})
+
+=== Filesystem usage (df -hP) ===
+{{ generate_error_log_df_h.stdout }}
+
+=== Inode usage (df -hiP) ===
+{{ generate_error_log_df_hi.stdout }}
+
+{% if (generate_error_log_fs_critical | length) > 0 %}
+!!! Disk usage warnings (>= {{ generate_error_log_disk_percent_threshold }}%)
+{% for fs in generate_error_log_fs_critical %}
+- {{ fs.mount }} is at {{ fs.use_percent }}%
+{% endfor %}
+
+Suggested fixes:
+- Check the largest directories (ex: /var/log, app log dirs) and rotate/compress/cleanup.
+- Verify logrotate is configured (ex: /etc/logrotate.d/httpd).
+- If you ship logs off-host, consider lowering retention or increasing disk.
+
+{% endif %}
+{% if (generate_error_log_inode_critical | length) > 0 %}
+!!! Inode usage warnings (>= {{ generate_error_log_disk_percent_threshold }}%)
+{% for fs in generate_error_log_inode_critical %}
+- {{ fs.mount }} is at {{ fs.use_percent }}% inodes
+{% endfor %}
+
+Suggested fixes:
+- Look for directories with huge numbers of small files (tmp/log dirs, rotated logs, caches).
+- Consider cleanup or moving to a filesystem with more inodes.
+
+{% endif %}
+=== Log dir size summary (du -xhs) ===
+{{ generate_error_log_du.stdout }}
+
+=== Service status (service_facts) ===
+{% for svc in generate_error_log_services %}
+{% set svc_key = (svc ~ '.service') %}
+{% set svc_fact = (ansible_facts.services[svc_key] if (ansible_facts.services is defined and ansible_facts.services[svc_key] is defined) else (ansible_facts.services[svc] if (ansible_facts.services is defined and ansible_facts.services[svc] is defined) else {})) %}
+- {{ svc }}: {{ svc_fact.state | default('unknown') }} ({{ svc_fact.status | default('unknown') }})
+{% endfor %}
+
+{% if generate_error_log_httpd_error_log_exists %}
+=== httpd error_log (last {{ generate_error_log_tail_lines }} lines) ===
+{{ generate_error_log_httpd_error_tail.stdout }}
+
+{% if generate_error_log_httpd_no_space_errors %}
+Detected pattern: "No space left on device" in httpd error_log
+Suggested fixes:
+- Free space on the filesystem backing {{ generate_error_log_httpd_error_log }}.
+- Ensure logrotate is running and configured for httpd.
+- Consider moving logs to a larger filesystem.
+
+{% endif %}
+{% if generate_error_log_httpd_permission_errors %}
+Detected pattern: "Permission denied" in httpd error_log
+Suggested fixes:
+- Verify filesystem permissions and ownership of DocumentRoot and log directories.
+- If SELinux is enforcing, check AVC denials (ausearch/audit2why) and restore contexts (restorecon).
+
+{% endif %}
+{% else %}
+httpd error_log not found at {{ generate_error_log_httpd_error_log }}
+{% endif %}
+
+{% if generate_error_log_httpd_access_log_exists %}
+=== httpd access_log 5xx count (last {{ generate_error_log_tail_lines }} lines) ===
+5xx responses: {{ generate_error_log_httpd_5xx_count.stdout | default('unknown') }}
+
+If 5xx is high:
+- Check upstream app health (JBoss/Tomcat/etc), timeouts, and backend connectivity.
+- Check httpd error_log for proxy errors and timeouts.
+
+{% else %}
+httpd access_log not found at {{ generate_error_log_httpd_access_log }}
+{% endif %}

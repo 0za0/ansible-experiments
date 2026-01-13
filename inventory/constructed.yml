@@ -1,0 +1,17 @@
+plugin: ansible.builtin.constructed
+strict: false
+
+groups:
+  apache: discovered.apps.apache_httpd | default(false)
+  jboss: discovered.apps.jboss_wildfly | default(false)
+  tomcat: discovered.apps.tomcat | default(false)
+
+keyed_groups:
+  - prefix: rhel
+    key: discovered.os.major_version
+    default_value: unknown
+    separator: ""
+  - prefix: app
+    key: discovered.apps_present
+    default_value: none
+    separator: "_"

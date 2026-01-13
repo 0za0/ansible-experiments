@@ -1,0 +1,55 @@
+---
+# rhel_discovery: gather facts + discover a small set of “apps” + export host metadata.
+
+# Collection knobs
+rhel_discovery_collect_packages: true
+rhel_discovery_collect_services: true
+
+# Export knobs (writes happen on the controller via delegate_to: localhost)
+rhel_discovery_write_host_vars: true
+rhel_discovery_export_host_vars_dir: "{{ inventory_dir }}/host_vars"
+
+rhel_discovery_write_artifacts: true
+rhel_discovery_artifacts_dir: "{{ playbook_dir }}/../artifacts/host_metadata"
+
+# Export content knobs
+rhel_discovery_export_service_details: false
+rhel_discovery_export_all_package_names: false
+
+# App signatures: match by package name, service name, and/or filesystem paths
+rhel_discovery_app_signatures:
+  - name: apache_httpd
+    packages: [httpd]
+    services: [httpd]
+    paths:
+      - /etc/httpd/conf/httpd.conf
+
+  - name: nginx
+    packages: [nginx]
+    services: [nginx]
+    paths:
+      - /etc/nginx/nginx.conf
+
+  - name: tomcat
+    packages: [tomcat, tomcat9]
+    services: [tomcat, tomcat9]
+    paths:
+      - /etc/tomcat
+      - /etc/tomcat9
+
+  - name: jboss_wildfly
+    packages: [wildfly]
+    services: [wildfly, jboss, jboss-eap, jboss-eap7]
+    paths:
+      - /opt/wildfly
+      - /opt/jboss
+
+# Extract version info for these packages (only if package_facts runs and the package is installed)
+rhel_discovery_selected_packages:
+  - httpd
+  - nginx
+  - tomcat
+  - wildfly
+  - java-1.8.0-openjdk
+  - java-11-openjdk
+  - java-17-openjdk

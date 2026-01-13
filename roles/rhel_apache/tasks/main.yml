@@ -1,0 +1,149 @@
+---
+- name: Assert RedHat family
+  ansible.builtin.assert:
+    that:
+      - ansible_os_family == 'RedHat'
+    fail_msg: "rhel_apache currently supports RedHat-family hosts only. Detected: {{ ansible_os_family | default('unknown') }}"
+
+- name: Load YAML config file from controller (optional)
+  ansible.builtin.set_fact:
+    rhel_apache_config: "{{ lookup('file', rhel_apache_config_file) | from_yaml }}"
+  when: rhel_apache_config_file | length > 0
+
+- name: Build effective apache config
+  ansible.builtin.set_fact:
+    rhel_apache_effective:
+      listen_ports: "{{ (rhel_apache_config.listen_ports | default(rhel_apache_listen_ports)) }}"
+      server_name: "{{ (rhel_apache_config.server_name | default(rhel_apache_server_name)) }}"
+      server_admin: "{{ (rhel_apache_config.server_admin | default(rhel_apache_server_admin)) }}"
+      document_root: "{{ (rhel_apache_config.document_root | default(rhel_apache_document_root)) }}"
+      log_dir: "{{ (rhel_apache_config.log_dir | default(rhel_apache_log_dir)) }}"
+      vhosts: "{{ (rhel_apache_config.vhosts | default(rhel_apache_vhosts)) }}"
+      extra_global_directives: "{{ (rhel_apache_config.extra_global_directives | default(rhel_apache_extra_global_directives)) }}"
+      manage_firewall: "{{ (rhel_apache_config.manage_firewall | default(rhel_apache_manage_firewall)) }}"
+      firewall_zone: "{{ (rhel_apache_config.firewall_zone | default(rhel_apache_firewall_zone)) }}"
+      firewall_ports: "{{ (rhel_apache_config.firewall_ports | default(rhel_apache_firewall_ports)) }}"
+      manage_selinux: "{{ (rhel_apache_config.manage_selinux | default(rhel_apache_manage_selinux)) }}"
+      selinux_restorecon_paths: "{{ (rhel_apache_config.selinux_restorecon_paths | default(rhel_apache_selinux_restorecon_paths)) }}"
+
+- name: Determine whether mod_ssl is needed
+  ansible.builtin.set_fact:
+    _rhel_apache_needs_mod_ssl: >-
+      {{
+        (443 in (rhel_apache_effective.listen_ports | map('int') | list))
+        or ((rhel_apache_effective.vhosts | default([])) | selectattr('ssl', 'defined') | selectattr('ssl') | list | length > 0)
+      }}
+
+- name: Install httpd packages
+  ansible.builtin.package:
+    name: >-
+      {{
+        ['httpd']
+        + (_rhel_apache_needs_mod_ssl | bool | ternary(['mod_ssl'], []))
+      }}
+    state: present
+
+- name: Ensure log directory exists
+  ansible.builtin.file:
+    path: "{{ rhel_apache_effective.log_dir }}"
+    state: directory
+    mode: '0755'
+
+- name: Ensure default document root exists
+  ansible.builtin.file:
+    path: "{{ rhel_apache_effective.document_root }}"
+    state: directory
+    mode: '0755'
+
+- name: Deploy managed global config snippet
+  ansible.builtin.template:
+    src: 99-ansible-managed.conf.j2
+    dest: /etc/httpd/conf.d/99-ansible-managed.conf
+    mode: '0644'
+  notify: Validate httpd config
+
+- name: Validate vhost definitions
+  ansible.builtin.assert:
+    that:
+      - item.server_name is defined
+      - item.server_name | length > 0
+    fail_msg: "Each vhost must define server_name"
+  loop: "{{ rhel_apache_effective.vhosts | default([]) }}"
+  loop_control:
+    label: "{{ item.server_name | default('vhost') }}"
+  when: (rhel_apache_effective.vhosts | default([])) | length > 0
+
+- name: Validate SSL vhost inputs
+  ansible.builtin.assert:
+    that:
+      - item.ssl_certificate_file is defined
+      - item.ssl_certificate_key_file is defined
+    fail_msg: "SSL vhost {{ item.server_name | default('unknown') }} requires ssl_certificate_file and ssl_certificate_key_file"
+  loop: "{{ rhel_apache_effective.vhosts | default([]) }}"
+  loop_control:
+    label: "{{ item.server_name | default('vhost') }}"
+  when:
+    - (rhel_apache_effective.vhosts | default([])) | length > 0
+    - item.ssl | default(false) | bool
+
+- name: Ensure vhost document roots exist
+  ansible.builtin.file:
+    path: "{{ item.document_root | default(rhel_apache_effective.document_root) }}"
+    state: directory
+    mode: '0755'
+  loop: "{{ rhel_apache_effective.vhosts | default([]) }}"
+  loop_control:
+    label: "{{ item.server_name | default('vhost') }}"
+  when: (rhel_apache_effective.vhosts | default([])) | length > 0
+
+- name: Deploy vhost configs
+  ansible.builtin.template:
+    src: vhost.conf.j2
+    dest: "/etc/httpd/conf.d/{{ (item.filename | default(item.server_name)) | regex_replace('[^A-Za-z0-9._-]', '_') }}.conf"
+    mode: '0644'
+  loop: "{{ rhel_apache_effective.vhosts | default([]) }}"
+  loop_control:
+    label: "{{ item.server_name | default('vhost') }}"
+  when: (rhel_apache_effective.vhosts | default([])) | length > 0
+  notify: Validate httpd config
+
+- name: Ensure firewalld ports are open (optional, command-based)
+  when: rhel_apache_effective.manage_firewall | bool
+  block:
+    - name: Check firewall-cmd exists
+      ansible.builtin.command: which firewall-cmd
+      register: _rhel_apache_firewallcmd
+      changed_when: false
+      failed_when: _rhel_apache_firewallcmd.rc != 0
+
+    - name: Query ports (permanent config)
+      ansible.builtin.command: "firewall-cmd --zone={{ rhel_apache_effective.firewall_zone }} --permanent --query-port={{ item }}"
+      register: _rhel_apache_fw_query
+      changed_when: false
+      loop: "{{ rhel_apache_effective.firewall_ports }}"
+
+    - name: Add missing ports (permanent)
+      ansible.builtin.command: "firewall-cmd --zone={{ rhel_apache_effective.firewall_zone }} --permanent --add-port={{ item.item }}"
+      loop: "{{ _rhel_apache_fw_query.results }}"
+      when: item.stdout is defined and item.stdout | trim == 'no'
+      register: _rhel_apache_fw_add
+      changed_when: true
+
+    - name: Reload firewalld if ports changed
+      ansible.builtin.command: firewall-cmd --reload
+      when:
+        - _rhel_apache_fw_add is defined
+        - (_rhel_apache_fw_add.results | default([])) | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0
+      changed_when: true
+
+- name: Restore SELinux contexts on configured paths (optional, command-based)
+  ansible.builtin.command: "restorecon -Rv {{ item }}"
+  loop: "{{ rhel_apache_effective.selinux_restorecon_paths }}"
+  when: rhel_apache_effective.manage_selinux | bool
+
+- name: Ensure httpd is enabled/started
+  ansible.builtin.service:
+    name: httpd
+    enabled: true
+    state: "{{ rhel_apache_service_state }}"
+  when: rhel_apache_enable_service | bool

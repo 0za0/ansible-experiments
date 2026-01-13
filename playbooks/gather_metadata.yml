@@ -1,0 +1,8 @@
+---
+- name: Gather + export host metadata
+  hosts: all
+  gather_facts: true
+  become: false
+
+  roles:
+    - role: rhel_discovery

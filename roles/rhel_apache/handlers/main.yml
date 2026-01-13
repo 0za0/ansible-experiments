@@ -1,0 +1,12 @@
+---
+- name: Validate httpd config
+  ansible.builtin.command: "{{ rhel_apache_configtest_cmd }}"
+  register: _rhel_apache_configtest
+  changed_when: false
+  notify: Reload httpd
+
+- name: Reload httpd
+  ansible.builtin.service:
+    name: httpd
+    state: reloaded
+  when: rhel_apache_enable_service | bool

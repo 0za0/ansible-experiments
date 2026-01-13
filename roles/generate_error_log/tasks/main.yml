@@ -1,0 +1,102 @@
+---
+- name: Assert RedHat family
+  ansible.builtin.assert:
+    that:
+      - ansible_os_family == 'RedHat'
+    fail_msg: "generate_error_log currently supports RedHat-family hosts only. Detected: {{ ansible_os_family | default('unknown') }}"
+
+- name: Collect service facts
+  ansible.builtin.service_facts:
+
+- name: Collect filesystem usage
+  ansible.builtin.command: df -hP
+  register: generate_error_log_df_h
+  changed_when: false
+
+- name: Collect inode usage
+  ansible.builtin.command: df -hiP
+  register: generate_error_log_df_hi
+  changed_when: false
+
+- name: Parse filesystem utilization (percent + mount)
+  ansible.builtin.set_fact:
+    generate_error_log_fs_usage: "{{ generate_error_log_fs_usage | default([]) + [ {'use_percent': (item.split()[4] | regex_replace('%','') | int), 'mount': item.split()[-1] } ] }}"
+  loop: "{{ generate_error_log_df_h.stdout_lines[1:] | default([]) }}"
+  when: item.split() | length >= 6
+
+- name: Parse inode utilization (percent + mount)
+  ansible.builtin.set_fact:
+    generate_error_log_inode_usage: "{{ generate_error_log_inode_usage | default([]) + [ {'use_percent': (item.split()[4] | regex_replace('%','') | int), 'mount': item.split()[-1] } ] }}"
+  loop: "{{ generate_error_log_df_hi.stdout_lines[1:] | default([]) }}"
+  when: item.split() | length >= 6
+
+- name: Compute critical filesystem entries
+  ansible.builtin.set_fact:
+    generate_error_log_fs_critical: "{{ (generate_error_log_fs_usage | default([])) | selectattr('use_percent', 'ge', generate_error_log_disk_percent_threshold | int) | list }}"
+    generate_error_log_inode_critical: "{{ (generate_error_log_inode_usage | default([])) | selectattr('use_percent', 'ge', generate_error_log_disk_percent_threshold | int) | list }}"
+
+- name: Summarize log directory sizes (best-effort)
+  ansible.builtin.shell: |
+    set -o pipefail
+    for d in {{ generate_error_log_log_dirs | map('quote') | join(' ') }}; do
+      if [ -d "$d" ]; then
+        du -xhs "$d" 2>/dev/null || true
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: generate_error_log_du
+  changed_when: false
+
+- name: Check if httpd logs exist
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ generate_error_log_httpd_error_log }}"
+    - "{{ generate_error_log_httpd_access_log }}"
+  register: _generate_error_log_httpd_stats
+
+- name: Set httpd log existence flags
+  ansible.builtin.set_fact:
+    generate_error_log_httpd_error_log_exists: "{{ (_generate_error_log_httpd_stats.results[0].stat.exists | default(false)) }}"
+    generate_error_log_httpd_access_log_exists: "{{ (_generate_error_log_httpd_stats.results[1].stat.exists | default(false)) }}"
+
+- name: Tail httpd error_log
+  ansible.builtin.command: "tail -n {{ generate_error_log_tail_lines }} {{ generate_error_log_httpd_error_log }}"
+  register: generate_error_log_httpd_error_tail
+  changed_when: false
+  when: generate_error_log_httpd_error_log_exists | bool
+
+- name: Detect common patterns in httpd error_log
+  ansible.builtin.set_fact:
+    generate_error_log_httpd_no_space_errors: "{{ (generate_error_log_httpd_error_tail.stdout is search('No space left on device')) }}"
+    generate_error_log_httpd_permission_errors: "{{ (generate_error_log_httpd_error_tail.stdout is search('Permission denied')) }}"
+  when: generate_error_log_httpd_error_log_exists | bool
+
+- name: Count 5xx responses in httpd access_log (last N lines)
+  ansible.builtin.shell: |
+    set -o pipefail
+    tail -n {{ generate_error_log_tail_lines }} {{ generate_error_log_httpd_access_log }} \
+      | awk '{print $9}' \
+      | grep -E '^5' \
+      | wc -l
+  args:
+    executable: /bin/bash
+  register: generate_error_log_httpd_5xx_count
+  changed_when: false
+  when: generate_error_log_httpd_access_log_exists | bool
+
+- name: Ensure report output dir exists (controller)
+  ansible.builtin.file:
+    path: "{{ generate_error_log_output_dir }}"
+    state: directory
+    mode: '0755'
+  delegate_to: localhost
+  run_once: true
+
+- name: Write report (controller)
+  ansible.builtin.template:
+    src: report.txt.j2
+    dest: "{{ generate_error_log_output_dir }}/{{ inventory_hostname }}-{{ ansible_date_time.iso8601_basic_short }}.txt"
+    mode: '0644'
+  delegate_to: localhost

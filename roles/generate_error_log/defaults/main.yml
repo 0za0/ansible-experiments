@@ -1,0 +1,23 @@
+---
+# generate_error_log: collect common diagnostics + generate a per-host report file.
+
+# Where to write reports (on controller)
+generate_error_log_output_dir: "{{ playbook_dir }}/../artifacts/error_reports"
+
+# Thresholds
+generate_error_log_disk_percent_threshold: 90
+
+generate_error_log_tail_lines: 200
+
+# Apache log paths (if present)
+generate_error_log_httpd_error_log: /var/log/httpd/error_log
+generate_error_log_httpd_access_log: /var/log/httpd/access_log
+
+# Extra log dirs to summarize (du can be slow on huge trees; keep this small)
+generate_error_log_log_dirs:
+  - /var/log
+  - /var/log/httpd
+
+# Services to include in the report (if they exist)
+generate_error_log_services:
+  - httpd

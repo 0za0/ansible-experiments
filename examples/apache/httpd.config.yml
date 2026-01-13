@@ -1,0 +1,31 @@
+# You can name this file *.config if you like; it’s YAML.
+
+listen_ports:
+  - 80
+
+server_name: example.internal
+server_admin: root@example.internal
+
+# Global default (used if a vhost doesn’t override it)
+document_root: /var/www/html
+log_dir: /var/log/httpd
+
+# Optional: create one or more vhosts (conf.d/*.conf)
+vhosts:
+  - server_name: example.internal
+    listen_port: 80
+    document_root: /var/www/example.internal
+    # error_log/access_log default under log_dir if omitted
+    extra_directives:
+      - "DirectoryIndex index.html index.htm"
+      - "LogLevel warn"
+
+# Optional: firewalld (command-based)
+manage_firewall: false
+firewall_ports:
+  - "80/tcp"
+
+# Optional: SELinux fixes (command-based)
+manage_selinux: false
+selinux_restorecon_paths:
+  - /var/www/example.internal

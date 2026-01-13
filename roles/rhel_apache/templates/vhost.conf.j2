@@ -1,0 +1,31 @@
+# Managed by Ansible (rhel_apache role). Do not edit manually.
+
+{% set listen_port = (item.listen_port | default(80)) %}
+{% set server_name = item.server_name %}
+{% set docroot = (item.document_root | default(rhel_apache_effective.document_root)) %}
+{% set log_dir = rhel_apache_effective.log_dir %}
+{% set err_log = (item.error_log | default(log_dir ~ '/' ~ server_name ~ '_error.log')) %}
+{% set acc_log = (item.access_log | default(log_dir ~ '/' ~ server_name ~ '_access.log')) %}
+
+<VirtualHost *:{{ listen_port }}>
+  ServerName {{ server_name }}
+  DocumentRoot {{ docroot }}
+
+  <Directory "{{ docroot }}">
+    Require all granted
+    AllowOverride None
+  </Directory>
+
+  ErrorLog {{ err_log }}
+  CustomLog {{ acc_log }} combined
+
+{% if (item.ssl | default(false)) %}
+  SSLEngine on
+  SSLCertificateFile {{ item.ssl_certificate_file }}
+  SSLCertificateKeyFile {{ item.ssl_certificate_key_file }}
+{% endif %}
+
+{% for d in (item.extra_directives | default([])) %}
+  {{ d }}
+{% endfor %}
+</VirtualHost>

@@ -1,0 +1,8 @@
+---
+- name: Generate error/diagnostics report
+  hosts: all
+  gather_facts: true
+  become: true
+
+  roles:
+    - role: generate_error_log

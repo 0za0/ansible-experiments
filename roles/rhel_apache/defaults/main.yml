@@ -1,0 +1,50 @@
+---
+# rhel_apache: install + configure Apache httpd on RHEL-family systems.
+
+# Internal: populated when rhel_apache_config_file is provided
+rhel_apache_config: {}
+
+# Optional: path to a YAML config file on the controller (extension can be .config)
+rhel_apache_config_file: ""
+
+# Baseline config (used when config_file is not provided, or keys are missing)
+rhel_apache_listen_ports:
+  - 80
+
+rhel_apache_server_name: "{{ inventory_hostname }}"
+rhel_apache_server_admin: "root@localhost"
+rhel_apache_document_root: /var/www/html
+rhel_apache_log_dir: /var/log/httpd
+
+# Vhosts (each item creates /etc/httpd/conf.d/<name>.conf)
+# Keys:
+# - server_name (required)
+# - listen_port (default 80)
+# - document_root (default rhel_apache_document_root)
+# - error_log (default <log_dir>/<server_name>_error.log)
+# - access_log (default <log_dir>/<server_name>_access.log)
+# - extra_directives: list of raw Apache directives (strings)
+# - ssl: true/false
+# - ssl_certificate_file / ssl_certificate_key_file: required if ssl: true
+rhel_apache_vhosts: []
+
+# Global directives appended to the managed conf snippet
+rhel_apache_extra_global_directives: []
+
+# Service behavior
+rhel_apache_enable_service: true
+rhel_apache_service_state: started
+
+# Validate config before reload/restart
+rhel_apache_configtest_cmd: /usr/sbin/httpd -t
+
+# Optional command-based firewalld management
+rhel_apache_manage_firewall: false
+rhel_apache_firewall_zone: public
+rhel_apache_firewall_ports:
+  - 80/tcp
+
+# Optional command-based SELinux fixes
+rhel_apache_manage_selinux: false
+rhel_apache_selinux_restorecon_paths:
+  - "{{ rhel_apache_document_root }}"

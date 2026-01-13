@@ -1,0 +1,175 @@
+---
+- name: Assert RedHat family
+  ansible.builtin.assert:
+    that:
+      - ansible_os_family == 'RedHat'
+    fail_msg: "rhel_discovery currently supports RedHat-family hosts only. Detected: {{ ansible_os_family | default('unknown') }}"
+
+- name: Collect installed package facts (can be slow on some hosts)
+  ansible.builtin.package_facts:
+    manager: auto
+  when: rhel_discovery_collect_packages | bool
+
+- name: Collect service facts
+  ansible.builtin.service_facts:
+  when: rhel_discovery_collect_services | bool
+
+- name: Normalize service names (strip .service suffix)
+  ansible.builtin.set_fact:
+    rhel_discovery_services_present: >-
+      {{
+        (ansible_facts.services | default({}) | dict2items | map(attribute='key') | list)
+        | map('regex_replace', '\\.service$', '')
+        | list
+        | unique
+      }}
+
+- name: Build unique list of signature paths
+  ansible.builtin.set_fact:
+    rhel_discovery_signature_paths: >-
+      {{
+        rhel_discovery_app_signatures
+        | map(attribute='paths')
+        | select('defined')
+        | list
+        | flatten
+        | unique
+      }}
+
+- name: Stat signature paths
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ rhel_discovery_signature_paths }}"
+  register: _rhel_discovery_path_stats
+  when: rhel_discovery_signature_paths | length > 0
+
+- name: Build set of existing signature paths
+  ansible.builtin.set_fact:
+    rhel_discovery_existing_paths: >-
+      {{
+        (_rhel_discovery_path_stats.results | default([]))
+        | selectattr('stat.exists', 'defined')
+        | selectattr('stat.exists')
+        | map(attribute='item')
+        | list
+      }}
+
+- name: Build discovered app map
+  ansible.builtin.set_fact:
+    rhel_discovery_apps: "{{ (rhel_discovery_apps | default({})) | combine({ item.name: _present }) }}"
+  vars:
+    _sig_packages: "{{ item.packages | default([]) }}"
+    _sig_services: "{{ item.services | default([]) }}"
+    _sig_paths: "{{ item.paths | default([]) }}"
+
+    _present_by_package: >-
+      {{
+        (ansible_facts.packages is defined)
+        and (_sig_packages | length > 0)
+        and ((_sig_packages | intersect(ansible_facts.packages.keys() | list)) | length > 0)
+      }}
+    _present_by_service: >-
+      {{
+        (_sig_services | intersect(rhel_discovery_services_present | default([]))) | length > 0
+      }}
+    _present_by_path: >-
+      {{
+        (_sig_paths | intersect(rhel_discovery_existing_paths | default([]))) | length > 0
+      }}
+    _present: "{{ _present_by_package or _present_by_service or _present_by_path }}"
+  loop: "{{ rhel_discovery_app_signatures }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Compute list of present apps
+  ansible.builtin.set_fact:
+    rhel_discovery_apps_present: >-
+      {{
+        (rhel_discovery_apps | default({}) | dict2items)
+        | selectattr('value')
+        | map(attribute='key')
+        | list
+      }}
+
+- name: Build selected package version map
+  ansible.builtin.set_fact:
+    rhel_discovery_selected_package_versions: >-
+      {{
+        (rhel_discovery_selected_package_versions | default({}))
+        | combine({ item: (ansible_facts.packages[item][0].version ~ '-' ~ ansible_facts.packages[item][0].release ~ '.' ~ ansible_facts.packages[item][0].arch) })
+      }}
+  loop: "{{ rhel_discovery_selected_packages }}"
+  when:
+    - ansible_facts.packages is defined
+    - ansible_facts.packages[item] is defined
+    - ansible_facts.packages[item] | length > 0
+
+- name: Build discovered metadata dictionary
+  ansible.builtin.set_fact:
+    rhel_discovery_discovered:
+      collected_at: "{{ ansible_date_time.iso8601 }}"
+      os:
+        family: "{{ ansible_os_family }}"
+        distribution: "{{ ansible_distribution }}"
+        version: "{{ ansible_distribution_version }}"
+        major_version: "{{ ansible_distribution_major_version }}"
+      hardware:
+        arch: "{{ ansible_architecture }}"
+      network:
+        hostname: "{{ ansible_hostname }}"
+        fqdn: "{{ ansible_fqdn | default(ansible_hostname) }}"
+        default_ipv4: "{{ ansible_default_ipv4.address | default('') }}"
+      apps: "{{ rhel_discovery_apps | default({}) }}"
+      apps_present: "{{ rhel_discovery_apps_present | default([]) }}"
+      packages:
+        selected: "{{ rhel_discovery_selected_package_versions | default({}) }}"
+      services: "{{ rhel_discovery_services_present | default([]) }}"
+
+- name: Optionally add full service details
+  ansible.builtin.set_fact:
+    rhel_discovery_discovered: "{{ rhel_discovery_discovered | combine({'services_detail': (ansible_facts.services | default({}))}, recursive=True) }}"
+  when: rhel_discovery_export_service_details | bool
+
+- name: Optionally add all installed package names
+  ansible.builtin.set_fact:
+    rhel_discovery_discovered: "{{ rhel_discovery_discovered | combine({'packages': {'all_names': (ansible_facts.packages.keys() | list | sort)}}, recursive=True) }}"
+  when:
+    - rhel_discovery_export_all_package_names | bool
+    - ansible_facts.packages is defined
+
+- name: Ensure base export dirs exist on controller
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ rhel_discovery_export_host_vars_dir }}"
+    - "{{ rhel_discovery_artifacts_dir }}"
+  delegate_to: localhost
+  run_once: true
+  when:
+    - (rhel_discovery_write_host_vars | bool) or (rhel_discovery_write_artifacts | bool)
+
+- name: Ensure per-host host_vars dir exists on controller
+  ansible.builtin.file:
+    path: "{{ rhel_discovery_export_host_vars_dir }}/{{ inventory_hostname }}"
+    state: directory
+    mode: '0755'
+  delegate_to: localhost
+  when: rhel_discovery_write_host_vars | bool
+
+- name: Write discovered metadata into host_vars (controller)
+  ansible.builtin.copy:
+    dest: "{{ rhel_discovery_export_host_vars_dir }}/{{ inventory_hostname }}/discovered.yml"
+    content: "{{ {'discovered': rhel_discovery_discovered} | to_nice_yaml }}"
+    mode: '0644'
+  delegate_to: localhost
+  when: rhel_discovery_write_host_vars | bool
+
+- name: Write discovered metadata artifact (controller)
+  ansible.builtin.copy:
+    dest: "{{ rhel_discovery_artifacts_dir }}/{{ inventory_hostname }}.yml"
+    content: "{{ {'discovered': rhel_discovery_discovered} | to_nice_yaml }}"
+    mode: '0644'
+  delegate_to: localhost
+  when: rhel_discovery_write_artifacts | bool
